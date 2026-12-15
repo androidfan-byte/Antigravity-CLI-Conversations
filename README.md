@@ -2,6 +2,8 @@
 
 A native macOS SwiftUI + AppKit conversation manager for `antigravity-cli` (`agy`). Browse, search, read, rename, resume, and clean up conversations stored in `~/.gemini/antigravity-cli/brain/`.
 
+## The ZIP contains the .app (portable application)
+
 ## Features
 
 - **Conversation Browser**: Lists conversations by title (instead of UUID), workspace, step count, size, and relative timestamp, with search, sorting, inline rename, and live file watching.
