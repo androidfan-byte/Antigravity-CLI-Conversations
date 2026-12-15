@@ -2,7 +2,7 @@
 
 A native macOS SwiftUI + AppKit conversation manager for `antigravity-cli` (`agy`). Browse, search, read, rename, resume, and clean up conversations stored in `~/.gemini/antigravity-cli/brain/`.
 
-## The ZIP contains the .app (portable application)
+![Antigravity CLI Conversations demo](assets/app-demo.png)
 
 ## Features
 
@@ -12,16 +12,17 @@ A native macOS SwiftUI + AppKit conversation manager for `antigravity-cli` (`agy
 - **Incinerator Staging Bin**: Stage multiple conversations for deletion (`Move to Incinerator`), review them together, restore with `Cmd+Delete`, or permanently delete them across all related folders with **Incinerate**.
 - **Native macOS Performance**: Asynchronous background parsing, bounded LRU transcript cache, persistent split-view sidebar width, and a custom generated `.app` icon.
 
+## Precompiled App
+
+Download `Antigravity-Conversations.dmg` from **Releases** (or unzip `Antigravity-Conversations-macOS.zip` from this repository) and drag **Antigravity Conversations.app** into `/Applications`.
+
+> **macOS Gatekeeper note:** Since this app is not notarized with an Apple Developer ID, macOS may show an unidentified-developer warning on first launch. Right-click **Antigravity Conversations.app** → **Open** (or run `xattr -cr "/Applications/Antigravity Conversations.app"` in Terminal) to allow it.
+
 ## Requirements
 
 - macOS 14.0 (Sonoma) or later
 - Swift 5.9+ (Xcode or Xcode Command Line Tools)
 - `antigravity-cli` (`agy`) installed for resuming conversations in Terminal
-
-## Precompiled App
-
-Download and unzip `Antigravity-Conversations-macOS.zip` from this repository, then drag **Antigravity Conversations.app** into `/Applications`.
-
 ## Build & Install from Source
 
 Clone the repository and run the build script to compile a Release binary, generate the app icon, and install `/Applications/Antigravity Conversations.app`:
