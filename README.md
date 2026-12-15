@@ -14,7 +14,7 @@ A native macOS SwiftUI + AppKit conversation manager for `antigravity-cli` (`agy
 
 ## Precompiled App
 
-Download `Antigravity-Conversations.dmg` from **Releases** (or unzip `Antigravity-Conversations-macOS.zip` from this repository) and drag **Antigravity Conversations.app** into `/Applications`.
+Download `Antigravity-Conversations.dmg` from **Releases** and drag **Antigravity Conversations.app** into `/Applications`.
 
 > **macOS Gatekeeper note:** Since this app is not notarized with an Apple Developer ID, macOS may show an unidentified-developer warning on first launch. Right-click **Antigravity Conversations.app** → **Open** (or run `xattr -cr "/Applications/Antigravity Conversations.app"` in Terminal) to allow it.
 
