@@ -28,7 +28,7 @@ Download `Antigravity-Conversations.dmg` from **Releases** (or unzip `Antigravit
 Clone the repository and run the build script to compile a Release binary, generate the app icon, and install `/Applications/Antigravity Conversations.app`:
 
 ```bash
-git clone https://github.com/<your-username>/Antigravity-CLI-conversations.git
+git clone https://github.com/androidfan-byte/Antigravity-CLI-conversations.git
 cd Antigravity-CLI-conversations
 ./build_app.sh
 ```
