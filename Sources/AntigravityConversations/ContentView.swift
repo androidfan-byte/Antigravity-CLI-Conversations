@@ -65,7 +65,8 @@ struct ContentView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .openSelectedInAntigravity)) { _ in
-            if let conv = store.isViewingIncinerator ? store.incineratorPreviewConversation : store.selectedConversation {
+            if let conv = store.isViewingIncinerator ? store.incineratorPreviewConversation : store.selectedConversation,
+               !conv.isSubagent {
                 store.openInAntigravity(conv)
             }
         }
@@ -112,6 +113,15 @@ private struct SidebarView: View {
                     .controlSize(.small)
 
                     Button {
+                        sidebar.showSubagents.toggle()
+                    } label: {
+                        Image(systemName: sidebar.showSubagents ? "point.3.filled.connected.trianglepath.dotted" : "point.3.connected.trianglepath.dotted")
+                            .foregroundStyle(sidebar.showSubagents ? Color.accentColor : Color.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(sidebar.showSubagents ? "Show all conversations" : "Show subagents only")
+
+                    Button {
                         store.refresh()
                     } label: {
                         Image(systemName: "arrow.clockwise")
@@ -154,14 +164,14 @@ private struct SidebarView: View {
 
             Divider()
 
-            if sidebar.filteredConversations.isEmpty {
+            if sidebar.sidebarItems.isEmpty {
                 ContentUnavailableView(
-                    sidebar.activeConversationsCount == 0
+                    sidebar.activeConversationsCount == 0 && sidebar.activeSubagentCount == 0
                     ? (sidebar.incineratedCount == 0 ? "No Conversations Found" : "All Conversations in Incinerator")
                     : "No Matches",
                     systemImage: sidebar.incineratedCount == 0 ? "tray" : "flame",
                     description: Text(
-                        sidebar.activeConversationsCount == 0
+                        sidebar.activeConversationsCount == 0 && sidebar.activeSubagentCount == 0
                         ? (sidebar.incineratedCount == 0
                            ? "No folders found in ~/.gemini/antigravity-cli/brain."
                            : "Open the Incinerator box below to review or restore them.")
@@ -171,11 +181,15 @@ private struct SidebarView: View {
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(selection: $sidebar.selectedID) {
-                    ForEach(sidebar.filteredConversations) { conv in
+                    ForEach(sidebar.sidebarItems) { item in
+                        let conv = item.conversation
                         ConversationRow(
-                            conversation: conv,
+                            item: item,
                             isRenaming: renamingID == conv.id,
                             renameDraft: renamingID == conv.id ? $renameDraft : .constant(""),
+                            onToggleSubagents: {
+                                store.toggleSubagentsExpanded(for: conv.id)
+                            },
                             onCommitRename: {
                                 store.renameConversation(conv, to: renameDraft)
                                 renamingID = nil
@@ -187,10 +201,12 @@ private struct SidebarView: View {
                         .equatable()
                         .tag(conv.id)
                         .contextMenu {
-                            Button {
-                                store.openInAntigravity(conv)
-                            } label: {
-                                Label("Open in Antigravity", systemImage: "terminal")
+                            if !conv.isSubagent {
+                                Button {
+                                    store.openInAntigravity(conv)
+                                } label: {
+                                    Label("Open in Antigravity", systemImage: "terminal")
+                                }
                             }
 
                             Button {
@@ -237,9 +253,9 @@ private struct SidebarView: View {
                 .overlay {
                     TableDoubleClickMonitor { rowIndex in
                         guard renamingID == nil else { return }
-                        let items = sidebar.filteredConversations
+                        let items = sidebar.sidebarItems
                         guard rowIndex >= 0, rowIndex < items.count else { return }
-                        let conv = items[rowIndex]
+                        let conv = items[rowIndex].conversation
                         store.selectConversation(conv.id)
                         openWindow(id: "transcript", value: conv.id)
                     }
@@ -254,7 +270,7 @@ private struct SidebarView: View {
             Divider()
 
             HStack {
-                Text("\(sidebar.filteredConversations.count) of \(sidebar.activeConversationsCount) conversations")
+                Text(sidebarFooterSummary)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
@@ -270,6 +286,22 @@ private struct SidebarView: View {
         .onReceive(NotificationCenter.default.publisher(for: .focusSearchField)) { _ in
             searchFocused = true
         }
+    }
+
+    private var sidebarFooterSummary: String {
+        if sidebar.showSubagents {
+            return "\(sidebar.visibleTopLevelCount) of \(sidebar.activeSubagentCount) subagents"
+        }
+        let base: String
+        if sidebar.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            base = "\(sidebar.activeConversationsCount) conversations"
+        } else {
+            base = "\(sidebar.visibleTopLevelCount) of \(sidebar.activeConversationsCount) conversations"
+        }
+        if sidebar.activeSubagentCount > 0 {
+            return "\(base) (+\(sidebar.activeSubagentCount) subagents)"
+        }
+        return base
     }
 
     private var incineratorBinBox: some View {
@@ -352,21 +384,13 @@ private struct DetailPaneView: View {
             } else if let selectedID = detail.selectedID,
                       let conv = store.conversation(for: selectedID),
                       !store.isInIncinerator(conv.id) {
-                let payload = transcriptCache.payload(for: conv.id)
-                let isLoadingSelected = detail.loadingTranscriptID == conv.id && payload == nil
-                TranscriptView(
+                CachedTranscriptContainer(
+                    store: store,
+                    detail: detail,
+                    transcriptCache: transcriptCache,
                     conversation: conv,
-                    entries: payload?.entries ?? [],
-                    renderedBlocksByEntry: payload?.renderedBlocks ?? [:],
-                    isLoading: isLoadingSelected,
-                    showThinking: $detail.showThinking,
-                    showToolCalls: $detail.showToolCalls,
-                    showErrors: $detail.showErrors,
                     isPopout: false,
                     isInIncinerator: false,
-                    onOpenInAntigravity: {
-                        store.openInAntigravity(conv)
-                    },
                     onMoveToIncinerator: {
                         store.moveToIncinerator(id: conv.id)
                     },
@@ -452,14 +476,41 @@ private struct IncineratorDetailView: View {
                 )
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                let rows = orderedIncineratorRows(from: staged)
                 HSplitView {
                     List(selection: $detail.incineratorPreviewID) {
-                        ForEach(staged) { conv in
+                        ForEach(rows) { row in
+                            let conv = row.conversation
                             HStack(spacing: 8) {
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(conv.displayTitle)
-                                        .font(.body.weight(.medium))
-                                        .lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        if row.isNestedUnderStagedParent {
+                                            Image(systemName: "arrow.turn.down.right")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Text(conv.displayTitle)
+                                            .font(row.isNestedUnderStagedParent ? .subheadline.weight(.medium) : .body.weight(.medium))
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+
+                                        Spacer(minLength: 4)
+
+                                        if row.isOrphaned {
+                                            StatusBadge(text: "Orphaned", color: .secondary)
+                                        } else if conv.isSubagent {
+                                            StatusBadge(text: "Subagent", color: .orange)
+                                        }
+                                    }
+
+                                    if let parentTitle = row.parentTitle {
+                                        Label("From: \(parentTitle)", systemImage: "arrow.turn.down.right")
+                                            .font(.caption2)
+                                            .foregroundStyle(.orange)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                    }
+
                                     HStack(spacing: 6) {
                                         if let ws = conv.workspaceName, !ws.isEmpty {
                                             Label(ws, systemImage: "folder")
@@ -484,6 +535,7 @@ private struct IncineratorDetailView: View {
                                 .buttonStyle(.borderless)
                                 .help("Restore conversation back to list (⌘⌫)")
                             }
+                            .padding(.leading, row.isNestedUnderStagedParent ? 16 : 0)
                             .padding(.vertical, 3)
                             .contentShape(Rectangle())
                             .tag(conv.id)
@@ -492,8 +544,8 @@ private struct IncineratorDetailView: View {
                     .listStyle(.inset)
                     .overlay {
                         TableDoubleClickMonitor { rowIndex in
-                            guard rowIndex >= 0, rowIndex < staged.count else { return }
-                            let conv = staged[rowIndex]
+                            guard rowIndex >= 0, rowIndex < rows.count else { return }
+                            let conv = rows[rowIndex].conversation
                             detail.incineratorPreviewID = conv.id
                             store.loadTranscriptIfNeeded(for: conv.id, cancelPrevious: false)
                             openWindow(id: "transcript", value: conv.id)
@@ -504,21 +556,13 @@ private struct IncineratorDetailView: View {
 
                     ZStack {
                         if let previewConv = store.incineratorPreviewConversation {
-                            let payload = transcriptCache.payload(for: previewConv.id)
-                            let isLoadingPreview = detail.loadingTranscriptID == previewConv.id && payload == nil
-                            TranscriptView(
+                            CachedTranscriptContainer(
+                                store: store,
+                                detail: detail,
+                                transcriptCache: transcriptCache,
                                 conversation: previewConv,
-                                entries: payload?.entries ?? [],
-                                renderedBlocksByEntry: payload?.renderedBlocks ?? [:],
-                                isLoading: isLoadingPreview,
-                                showThinking: $detail.showThinking,
-                                showToolCalls: $detail.showToolCalls,
-                                showErrors: $detail.showErrors,
                                 isPopout: false,
                                 isInIncinerator: true,
-                                onOpenInAntigravity: {
-                                    store.openInAntigravity(previewConv)
-                                },
                                 onMoveToIncinerator: {},
                                 onRestore: {
                                     store.restoreFromIncinerator(id: previewConv.id)
@@ -534,22 +578,89 @@ private struct IncineratorDetailView: View {
             }
         }
     }
+
+    private struct IncineratorRow: Identifiable {
+        let conversation: Conversation
+        let isNestedUnderStagedParent: Bool
+        let parentTitle: String?
+        let isOrphaned: Bool
+
+        var id: String { conversation.id }
+    }
+
+    private func orderedIncineratorRows(from staged: [Conversation]) -> [IncineratorRow] {
+        let stagedIDs = Set(staged.map(\.id))
+        var childrenByStagedParent: [String: [Conversation]] = [:]
+        var topLevel: [Conversation] = []
+
+        for conv in staged {
+            if conv.isSubagent,
+               let pid = conv.parentConversationId,
+               !pid.isEmpty,
+               pid != conv.id,
+               stagedIDs.contains(pid) {
+                childrenByStagedParent[pid, default: []].append(conv)
+            } else {
+                topLevel.append(conv)
+            }
+        }
+
+        var rows: [IncineratorRow] = []
+        rows.reserveCapacity(staged.count)
+
+        for conv in topLevel {
+            var parentTitle: String?
+            var isOrphaned = false
+            if conv.isSubagent {
+                if let pid = conv.parentConversationId,
+                   !pid.isEmpty,
+                   let activeParent = store.conversation(for: pid) {
+                    parentTitle = activeParent.displayTitle
+                } else {
+                    isOrphaned = true
+                }
+            }
+
+            rows.append(IncineratorRow(
+                conversation: conv,
+                isNestedUnderStagedParent: false,
+                parentTitle: parentTitle,
+                isOrphaned: isOrphaned
+            ))
+
+            if let stagedChildren = childrenByStagedParent[conv.id] {
+                for child in stagedChildren {
+                    rows.append(IncineratorRow(
+                        conversation: child,
+                        isNestedUnderStagedParent: true,
+                        parentTitle: nil,
+                        isOrphaned: false
+                    ))
+                }
+            }
+        }
+
+        return rows
+    }
 }
 
 private struct ConversationRow: View, Equatable {
-    let conversation: Conversation
+    let item: SidebarRowItem
     let isRenaming: Bool
     @Binding var renameDraft: String
+    let onToggleSubagents: () -> Void
     let onCommitRename: () -> Void
     let onCancelRename: () -> Void
 
     @FocusState private var fieldFocused: Bool
 
     static func == (lhs: ConversationRow, rhs: ConversationRow) -> Bool {
-        lhs.conversation == rhs.conversation &&
+        lhs.item == rhs.item &&
         lhs.isRenaming == rhs.isRenaming &&
         (!lhs.isRenaming || lhs.renameDraft == rhs.renameDraft)
     }
+
+    private var conversation: Conversation { item.conversation }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -564,8 +675,14 @@ private struct ConversationRow: View, Equatable {
                     .onExitCommand(perform: onCancelRename)
             } else {
                 HStack(spacing: 6) {
+                    if item.isNestedChild {
+                        Image(systemName: "arrow.turn.down.right")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+
                     Text(conversation.displayTitle)
-                        .font(.body.weight(.medium))
+                        .font(item.isNestedChild ? .subheadline.weight(.medium) : .body.weight(.medium))
                         .lineLimit(1)
                         .truncationMode(.tail)
 
@@ -575,6 +692,22 @@ private struct ConversationRow: View, Equatable {
                         StatusBadge(text: "Active", color: .green)
                     } else if conversation.isSubagent {
                         StatusBadge(text: "Subagent", color: .orange)
+                    } else if item.subagentCount > 0 {
+                        Button(action: onToggleSubagents) {
+                            HStack(spacing: 3) {
+                                Image(systemName: item.isExpanded ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 8, weight: .bold))
+                                Text("\(item.subagentCount) subagent\(item.subagentCount == 1 ? "" : "s")")
+                            }
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.secondary.opacity(0.14))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help(item.isExpanded ? "Collapse subagents" : "Expand \(item.subagentCount) subagents")
                     }
                 }
             }
@@ -597,6 +730,7 @@ private struct ConversationRow: View, Equatable {
             .font(.caption)
             .foregroundStyle(.secondary)
         }
+        .padding(.leading, item.isNestedChild ? 16 : 0)
         .padding(.vertical, 3)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -927,6 +1061,40 @@ struct TranscriptWindowView: View {
     }
 }
 
+private struct CachedTranscriptContainer: View {
+    let store: ConversationStore
+    @ObservedObject var detail: DetailState
+    @ObservedObject var transcriptCache: TranscriptCache
+    let conversation: Conversation
+    let isPopout: Bool
+    let isInIncinerator: Bool
+    let onMoveToIncinerator: () -> Void
+    var onRestore: (() -> Void)? = nil
+    var onPopout: (() -> Void)? = nil
+
+    var body: some View {
+        let payload = transcriptCache.payload(for: conversation.id)
+        let isLoading = (isPopout || detail.loadingTranscriptID == conversation.id) && payload == nil
+        TranscriptView(
+            conversation: conversation,
+            entries: payload?.entries ?? [],
+            renderedBlocksByEntry: payload?.renderedBlocks ?? [:],
+            isLoading: isLoading,
+            showThinking: $detail.showThinking,
+            showToolCalls: $detail.showToolCalls,
+            showErrors: $detail.showErrors,
+            isPopout: isPopout,
+            isInIncinerator: isInIncinerator,
+            onOpenInAntigravity: {
+                store.openInAntigravity(conversation)
+            },
+            onMoveToIncinerator: onMoveToIncinerator,
+            onRestore: onRestore,
+            onPopout: onPopout
+        )
+    }
+}
+
 private struct TranscriptWindowContent: View {
     let store: ConversationStore
     @ObservedObject var detail: DetailState
@@ -937,21 +1105,13 @@ private struct TranscriptWindowContent: View {
     var body: some View {
         Group {
             if let conv = store.conversation(for: conversationID) {
-                let inIncinerator = store.isInIncinerator(conv.id)
-                let payload = transcriptCache.payload(for: conv.id)
-                TranscriptView(
+                CachedTranscriptContainer(
+                    store: store,
+                    detail: detail,
+                    transcriptCache: transcriptCache,
                     conversation: conv,
-                    entries: payload?.entries ?? [],
-                    renderedBlocksByEntry: payload?.renderedBlocks ?? [:],
-                    isLoading: payload == nil,
-                    showThinking: $detail.showThinking,
-                    showToolCalls: $detail.showToolCalls,
-                    showErrors: $detail.showErrors,
                     isPopout: true,
-                    isInIncinerator: inIncinerator,
-                    onOpenInAntigravity: {
-                        store.openInAntigravity(conv)
-                    },
+                    isInIncinerator: store.isInIncinerator(conv.id),
                     onMoveToIncinerator: {
                         store.moveToIncinerator(id: conv.id)
                         dismiss()

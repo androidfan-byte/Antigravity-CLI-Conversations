@@ -28,8 +28,10 @@ struct AntigravityCoreTestRunner {
         try testMarkdownBlockParserSplitsMarkdownAndCodeFences()
         try testMarkdownBlockParserParsesHeadingsListsAndInlineCode()
         try testBoundedTranscriptCacheEvictionAndMemoryPressure()
+        try testSubagentTitleParsingStripsSystemEnvelopeAndBoilerplate()
+        try testSidebarGrouperNestsLinkedSubagentsAndFiltersOrphans()
         try testLiveBrainStoreReadOnlyCheck()
-        print("All 10 AntigravityCore tests passed.")
+        print("All 12 AntigravityCore tests passed.")
     }
 
     static func testCleanUserRequestExtractsTagAndStripsMetadata() throws {
@@ -299,6 +301,130 @@ struct AntigravityCoreTestRunner {
         cache.set(makePayload(id: "c5", textSize: 600))
         expect(!cache.contains("c3"), "Expected older c3 to be evicted when combined cost exceeds totalCostLimit")
         expect(cache.contains("c5"), "Expected newest c5 to remain cached")
+    }
+
+    static func testSubagentTitleParsingStripsSystemEnvelopeAndBoilerplate() throws {
+        let jsonl = """
+        {"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"The following is a <SYSTEM_MESSAGE>\\n\\n<SYSTEM_MESSAGE>\\n[Message] timestamp=2026-12-17T10:49:03Z sender=system priority=MESSAGE_PRIORITY_HIGH content=[swarm] new board message #5\\n</SYSTEM_MESSAGE>"}
+        {"step_index":1,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"<SYSTEM_MESSAGE>\\n[Message] timestamp=2026-12-17T10:49:03Z sender=parent-1 priority=MESSAGE_PRIORITY_HIGH content=You have just started. Your assignment (recorded on the board as #5 for @integrator):\\n\\n@integrator You own index.html and style.css ONLY.\\n</SYSTEM_MESSAGE>"}
+        """
+        let entries = TranscriptParser.parseJSONL(jsonl)
+        expectEqual(entries.count, 2)
+        expectEqual(entries[0].text, "[swarm] new board message #5")
+        expect(entries[1].text.hasPrefix("You have just started."), "Expected [Message] envelope to be stripped")
+
+        let title = TranscriptParser.extractSubagentTitleSummary(from: entries, agentName: "integrator")
+        expectEqual(title, "@integrator — You own index.html and style.css ONLY.")
+    }
+
+    static func testSidebarGrouperNestsLinkedSubagentsAndFiltersOrphans() throws {
+        let now = Date()
+        let parent = Conversation(
+            id: "parent-1",
+            title: "Web Swinging Game",
+            stepCount: 20,
+            lastModified: now,
+            diskSizeBytes: 1000
+        )
+        let linkedChild = Conversation(
+            id: "child-1",
+            title: "",
+            preview: "@city — Build procedural city",
+            stepCount: 12,
+            lastModified: now.addingTimeInterval(-10),
+            diskSizeBytes: 400,
+            parentConversationId: "parent-1",
+            nestingDepth: 1,
+            agentName: "city"
+        )
+        let orphanChild = Conversation(
+            id: "orphan-1",
+            title: "",
+            preview: "@verifier — QA check",
+            stepCount: 5,
+            lastModified: now.addingTimeInterval(-20),
+            diskSizeBytes: 200,
+            parentConversationId: "deleted-parent",
+            nestingDepth: 1,
+            agentName: "verifier"
+        )
+
+        let active = [parent, linkedChild, orphanChild]
+
+        // Default: collapsed parent, orphan hidden.
+        let collapsed = SidebarGrouper.buildSidebarLayout(
+            activeConversations: active,
+            sortOption: .newest,
+            searchText: "",
+            showSubagents: false,
+            expandedParentIDs: []
+        )
+        expectEqual(collapsed.items.map(\.id), ["parent-1"])
+        expectEqual(collapsed.items[0].subagentCount, 1)
+        expectEqual(collapsed.items[0].isExpanded, false)
+        expectEqual(collapsed.activeTopLevelCount, 1)
+        expectEqual(collapsed.activeSubagentCount, 2)
+
+        // Expanded parent: child appears nested under parent; orphan still hidden.
+        let expanded = SidebarGrouper.buildSidebarLayout(
+            activeConversations: active,
+            sortOption: .newest,
+            searchText: "",
+            showSubagents: false,
+            expandedParentIDs: ["parent-1"]
+        )
+        expectEqual(expanded.items.map(\.id), ["parent-1", "child-1"])
+        expectEqual(expanded.items[1].isNestedChild, true)
+
+        // Show subagents ON: linked subagents stay nested under their parent (expanded)
+        // and orphan subagents appear at top level so ownership is immediately clear.
+        let subagentsOnly = SidebarGrouper.buildSidebarLayout(
+            activeConversations: active,
+            sortOption: .newest,
+            searchText: "",
+            showSubagents: true,
+            expandedParentIDs: []
+        )
+        expectEqual(subagentsOnly.items.map(\.id), ["parent-1", "child-1", "orphan-1"])
+        expectEqual(subagentsOnly.items[0].isExpanded, true)
+        expectEqual(subagentsOnly.items[1].isNestedChild, true)
+        expectEqual(subagentsOnly.items[2].isNestedChild, false)
+        expectEqual(subagentsOnly.visibleTopLevelCount, 2)
+
+        // Collapsing a parent in showSubagents ON mode hides its child rows while keeping the parent badge.
+        let subagentsCollapsed = SidebarGrouper.buildSidebarLayout(
+            activeConversations: active,
+            sortOption: .newest,
+            searchText: "",
+            showSubagents: true,
+            expandedParentIDs: [],
+            collapsedInSubagentModeIDs: ["parent-1"]
+        )
+        expectEqual(subagentsCollapsed.items.map(\.id), ["parent-1", "orphan-1"])
+        expectEqual(subagentsCollapsed.items[0].isExpanded, false)
+
+        // Search with showSubagents ON filters within subagents while preserving parent context for linked ones.
+        let subagentSearch = SidebarGrouper.buildSidebarLayout(
+            activeConversations: active,
+            sortOption: .newest,
+            searchText: "QA",
+            showSubagents: true,
+            expandedParentIDs: []
+        )
+        expectEqual(subagentSearch.items.map(\.id), ["orphan-1"])
+
+        let linkedSearch = SidebarGrouper.buildSidebarLayout(
+            activeConversations: active,
+            sortOption: .newest,
+            searchText: "procedural",
+            showSubagents: true,
+            expandedParentIDs: []
+        )
+        expectEqual(linkedSearch.items.map(\.id), ["parent-1", "child-1"])
+
+        // Incinerator cascade includes parent + linked child, not orphan.
+        let cascade = SidebarGrouper.cascadeIDs(for: "parent-1", in: active)
+        expectEqual(cascade, Set(["parent-1", "child-1"]))
     }
 
     static func testLiveBrainStoreReadOnlyCheck() throws {

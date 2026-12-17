@@ -15,6 +15,7 @@ public struct ConversationSummaryRow: Sendable {
     public let status: String
     public let parentConversationId: String?
     public let nestingDepth: Int
+    public let agentName: String
 }
 
 public enum SQLiteStore {
@@ -109,7 +110,7 @@ public enum SQLiteStore {
 
         let query = """
             SELECT conversation_id, title, preview, step_count, last_modified_time,
-                   workspace_uris, status, parent_conversation_id, nesting_depth
+                   workspace_uris, status, parent_conversation_id, nesting_depth, agent_name
             FROM conversation_summaries;
             """
         var stmt: OpaquePointer?
@@ -140,6 +141,7 @@ public enum SQLiteStore {
             let status = columnText(stmt, 6)
             let parentId = columnText(stmt, 7)
             let depth = Int(sqlite3_column_int(stmt, 8))
+            let agentName = columnText(stmt, 9)
 
             result[id] = ConversationSummaryRow(
                 conversationId: id,
@@ -150,7 +152,8 @@ public enum SQLiteStore {
                 workspacePath: parseFirstWorkspacePath(rawWorkspaces),
                 status: status,
                 parentConversationId: parentId.isEmpty ? nil : parentId,
-                nestingDepth: depth
+                nestingDepth: depth,
+                agentName: agentName
             )
         }
         return result

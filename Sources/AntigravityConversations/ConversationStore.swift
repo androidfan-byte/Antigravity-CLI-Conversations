@@ -56,10 +56,34 @@ final class SidebarState: ObservableObject {
             }
         }
     }
+    @Published var showSubagents: Bool = UserDefaults.standard.bool(forKey: "AntigravityShowSubagents") {
+        didSet {
+            if showSubagents != oldValue {
+                UserDefaults.standard.set(showSubagents, forKey: "AntigravityShowSubagents")
+                onFilterChange?()
+            }
+        }
+    }
+    @Published var expandedParentIDs: Set<String> = [] {
+        didSet {
+            if expandedParentIDs != oldValue {
+                onFilterChange?()
+            }
+        }
+    }
+    @Published var collapsedSubagentParentIDs: Set<String> = [] {
+        didSet {
+            if collapsedSubagentParentIDs != oldValue {
+                onFilterChange?()
+            }
+        }
+    }
     @Published var isViewingIncinerator: Bool = false
 
-    @Published fileprivate(set) var filteredConversations: [Conversation] = []
+    @Published fileprivate(set) var sidebarItems: [SidebarRowItem] = []
     @Published fileprivate(set) var activeConversationsCount: Int = 0
+    @Published fileprivate(set) var activeSubagentCount: Int = 0
+    @Published fileprivate(set) var visibleTopLevelCount: Int = 0
     @Published fileprivate(set) var totalDiskSizeFormatted: String = "0 bytes"
     @Published fileprivate(set) var incineratedCount: Int = 0
     @Published fileprivate(set) var incineratorSizeFormatted: String = "0 bytes"
@@ -203,11 +227,8 @@ final class ConversationStore: ObservableObject {
     }
 
     private func recomputeSidebarAndIncineratorLists() {
-        let query = sidebarState.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-
         var activeList: [Conversation] = []
         var stagedList: [Conversation] = []
-        var activeBytes: Int64 = 0
         var stagedBytes: Int64 = 0
 
         activeList.reserveCapacity(conversations.count)
@@ -217,55 +238,26 @@ final class ConversationStore: ObservableObject {
                 stagedBytes += conv.diskSizeBytes
             } else {
                 activeList.append(conv)
-                activeBytes += conv.diskSizeBytes
             }
         }
 
-        let activeCount = activeList.count
-        let stagedSorted = sorted(stagedList)
+        let stagedSorted = SidebarGrouper.sort(stagedList, by: sidebarState.sortOption)
         let stagedFormatted = ByteCountFormatter.string(fromByteCount: stagedBytes, countStyle: .file)
-        let activeFormatted = ByteCountFormatter.string(fromByteCount: activeBytes, countStyle: .file)
 
-        let filteredActive: [Conversation]
-        if query.isEmpty {
-            filteredActive = sorted(activeList)
-        } else {
-            let lowerQuery: String
-            let titleOnly: Bool
-            if query.lowercased().hasPrefix("title:") {
-                titleOnly = true
-                lowerQuery = String(query.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            } else {
-                titleOnly = false
-                lowerQuery = query.lowercased()
-            }
+        let layout = SidebarGrouper.buildSidebarLayout(
+            activeConversations: activeList,
+            sortOption: sidebarState.sortOption,
+            searchText: sidebarState.searchText,
+            showSubagents: sidebarState.showSubagents,
+            expandedParentIDs: sidebarState.expandedParentIDs,
+            collapsedInSubagentModeIDs: sidebarState.collapsedSubagentParentIDs
+        )
+        let activeFormatted = ByteCountFormatter.string(fromByteCount: layout.totalDiskSizeBytes, countStyle: .file)
 
-            if lowerQuery.isEmpty {
-                filteredActive = sorted(activeList)
-            } else {
-                filteredActive = sorted(activeList.filter { conv in
-                    if conv.displayTitle.lowercased().contains(lowerQuery) {
-                        return true
-                    }
-                    if titleOnly {
-                        return false
-                    }
-                    if (conv.workspacePath ?? "").lowercased().contains(lowerQuery) {
-                        return true
-                    }
-                    if conv.preview.lowercased().contains(lowerQuery) {
-                        return true
-                    }
-                    if conv.id.lowercased().contains(lowerQuery) {
-                        return true
-                    }
-                    return false
-                })
-            }
-        }
-
-        sidebarState.filteredConversations = filteredActive
-        sidebarState.activeConversationsCount = activeCount
+        sidebarState.sidebarItems = layout.items
+        sidebarState.activeConversationsCount = layout.activeTopLevelCount
+        sidebarState.activeSubagentCount = layout.activeSubagentCount
+        sidebarState.visibleTopLevelCount = layout.visibleTopLevelCount
         sidebarState.totalDiskSizeFormatted = activeFormatted
         sidebarState.incineratedCount = stagedSorted.count
         sidebarState.incineratorSizeFormatted = stagedFormatted
@@ -274,25 +266,26 @@ final class ConversationStore: ObservableObject {
         detailState.incineratorSizeFormatted = stagedFormatted
     }
 
+    func toggleSubagentsExpanded(for parentID: String) {
+        if sidebarState.showSubagents {
+            if sidebarState.collapsedSubagentParentIDs.contains(parentID) {
+                sidebarState.collapsedSubagentParentIDs.remove(parentID)
+            } else {
+                sidebarState.collapsedSubagentParentIDs.insert(parentID)
+            }
+        } else if sidebarState.expandedParentIDs.contains(parentID) {
+            sidebarState.expandedParentIDs.remove(parentID)
+        } else {
+            sidebarState.expandedParentIDs.insert(parentID)
+        }
+    }
+
     func conversation(for id: String) -> Conversation? {
         conversationsByID[id]
     }
 
     func isInIncinerator(_ id: String) -> Bool {
         incineratorIDs.contains(id)
-    }
-
-    private func sorted(_ list: [Conversation]) -> [Conversation] {
-        switch sidebarState.sortOption {
-        case .newest:
-            return list.sorted { $0.lastModified > $1.lastModified }
-        case .largestSize:
-            return list.sorted { $0.diskSizeBytes > $1.diskSizeBytes }
-        case .mostSteps:
-            return list.sorted { $0.stepCount > $1.stepCount }
-        case .titleAZ:
-            return list.sorted { $0.displayTitle.localizedCaseInsensitiveCompare($1.displayTitle) == .orderedAscending }
-        }
     }
 
     func refresh() {
@@ -320,7 +313,7 @@ final class ConversationStore: ObservableObject {
                     self.sidebarState.selectedID = nil
                 }
                 if !self.isViewingIncinerator && self.sidebarState.selectedID == nil {
-                    self.sidebarState.selectedID = self.sidebarState.filteredConversations.first?.id
+                    self.sidebarState.selectedID = self.sidebarState.sidebarItems.first?.id
                 }
                 if let previewID = self.detailState.incineratorPreviewID,
                    !self.incineratorIDs.contains(previewID) {
@@ -400,54 +393,54 @@ final class ConversationStore: ObservableObject {
         }
     }
 
-    func moveToIncinerator(id: String) {
-        let currentList = sidebarState.filteredConversations
-        let nextCandidate: String? = {
-            guard let idx = currentList.firstIndex(where: { $0.id == id }) else {
-                return currentList.first(where: { $0.id != id })?.id
+    private func nextRemainingID(after id: String, in orderedIDs: [String], excluding excludedIDs: Set<String>) -> String? {
+        if let idx = orderedIDs.firstIndex(of: id) {
+            for nextIdx in (idx + 1)..<orderedIDs.count where !excludedIDs.contains(orderedIDs[nextIdx]) {
+                return orderedIDs[nextIdx]
             }
-            if idx + 1 < currentList.count {
-                return currentList[idx + 1].id
+            for prevIdx in stride(from: idx - 1, through: 0, by: -1) where !excludedIDs.contains(orderedIDs[prevIdx]) {
+                return orderedIDs[prevIdx]
             }
-            if idx - 1 >= 0 {
-                return currentList[idx - 1].id
-            }
-            return nil
-        }()
+        }
+        return orderedIDs.first(where: { !excludedIDs.contains($0) })
+    }
 
-        incineratorIDs.insert(id)
+    func moveToIncinerator(id: String) {
+        let cascade = SidebarGrouper.cascadeIDs(for: id, in: conversations)
+        let nextCandidate = nextRemainingID(
+            after: id,
+            in: sidebarState.sidebarItems.map(\.id),
+            excluding: cascade
+        )
+
+        incineratorIDs.formUnion(cascade)
         saveIncineratorDefaults()
-        transcriptCache.invalidate(id: id)
+        for removedID in cascade {
+            transcriptCache.invalidate(id: removedID)
+        }
         if detailState.incineratorPreviewID == nil {
             detailState.incineratorPreviewID = id
         }
         recomputeSidebarAndIncineratorLists()
 
-        if sidebarState.selectedID == id {
+        if let selected = sidebarState.selectedID, cascade.contains(selected) {
             sidebarState.selectedID = nextCandidate
         }
     }
 
     func restoreFromIncinerator(id: String) {
-        let currentStaged = detailState.incineratedConversations
-        let nextPreview: String? = {
-            guard let idx = currentStaged.firstIndex(where: { $0.id == id }) else {
-                return currentStaged.first(where: { $0.id != id })?.id
-            }
-            if idx + 1 < currentStaged.count {
-                return currentStaged[idx + 1].id
-            }
-            if idx - 1 >= 0 {
-                return currentStaged[idx - 1].id
-            }
-            return nil
-        }()
+        let cascade = SidebarGrouper.cascadeIDs(for: id, in: conversations)
+        let nextPreview = nextRemainingID(
+            after: id,
+            in: detailState.incineratedConversations.map(\.id),
+            excluding: cascade
+        )
 
-        incineratorIDs.remove(id)
+        incineratorIDs.subtract(cascade)
         saveIncineratorDefaults()
         recomputeSidebarAndIncineratorLists()
 
-        if detailState.incineratorPreviewID == id {
+        if let preview = detailState.incineratorPreviewID, cascade.contains(preview) {
             detailState.incineratorPreviewID = nextPreview
         }
         if !isViewingIncinerator {
@@ -464,7 +457,7 @@ final class ConversationStore: ObservableObject {
         recomputeSidebarAndIncineratorLists()
 
         if sidebarState.selectedID == nil {
-            sidebarState.selectedID = firstRestored ?? sidebarState.filteredConversations.first?.id
+            sidebarState.selectedID = firstRestored ?? sidebarState.sidebarItems.first?.id
         }
     }
 

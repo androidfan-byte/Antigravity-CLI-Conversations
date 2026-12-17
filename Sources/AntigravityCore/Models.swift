@@ -21,6 +21,7 @@ public struct Conversation: Identifiable, Hashable, Sendable {
     public var status: String
     public var parentConversationId: String?
     public var nestingDepth: Int
+    public var agentName: String
     public var hasTranscript: Bool
 
     public init(
@@ -35,6 +36,7 @@ public struct Conversation: Identifiable, Hashable, Sendable {
         status: String = "",
         parentConversationId: String? = nil,
         nestingDepth: Int = 0,
+        agentName: String = "",
         hasTranscript: Bool = false
     ) {
         self.id = id
@@ -48,6 +50,7 @@ public struct Conversation: Identifiable, Hashable, Sendable {
         self.status = status
         self.parentConversationId = parentConversationId
         self.nestingDepth = nestingDepth
+        self.agentName = agentName
         self.hasTranscript = hasTranscript
     }
 
@@ -66,6 +69,10 @@ public struct Conversation: Identifiable, Hashable, Sendable {
                 return String(singleLine.prefix(64)) + "…"
             }
             return singleLine
+        }
+        let agentTrimmed = agentName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !agentTrimmed.isEmpty {
+            return "@\(agentTrimmed)"
         }
         return "(untitled)"
     }

@@ -15,7 +15,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSWindow.allowsAutomaticWindowTabbing = false
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -29,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct AntigravityConversationsApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store: ConversationStore
+    @AppStorage("AntigravityShowSubagents") private var showSubagents: Bool = false
 
     init() {
         if CommandLine.arguments.contains("--verify-store") {
@@ -52,7 +52,17 @@ struct AntigravityConversationsApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandGroup(replacing: .toolbar) {}
-            CommandGroup(replacing: .sidebar) {}
+            CommandGroup(replacing: .sidebar) {
+                Toggle("Show Subagents", isOn: Binding(
+                    get: { showSubagents },
+                    set: { newValue in
+                        showSubagents = newValue
+                        if store.sidebarState.showSubagents != newValue {
+                            store.sidebarState.showSubagents = newValue
+                        }
+                    }
+                ))
+            }
             CommandMenu("Conversation") {
                 Button("Open in Antigravity") {
                     NotificationCenter.default.post(name: .openSelectedInAntigravity, object: nil)

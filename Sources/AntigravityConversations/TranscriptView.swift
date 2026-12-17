@@ -47,8 +47,10 @@ struct TranscriptView: View {
                 break
             case .thinking:
                 guard showThinking else { return false }
-            case .toolCall, .toolOutput, .system:
+            case .toolCall, .toolOutput:
                 guard showToolCalls else { return false }
+            case .system:
+                guard conversation.isSubagent || showToolCalls else { return false }
             case .error:
                 guard showErrors else { return false }
             }
@@ -160,11 +162,13 @@ struct TranscriptView: View {
                 Spacer(minLength: 8)
 
                 HStack(spacing: 8) {
-                    Button(action: onOpenInAntigravity) {
-                        Label("Open in Antigravity", systemImage: "terminal")
+                    if !conversation.isSubagent {
+                        Button(action: onOpenInAntigravity) {
+                            Label("Open in Antigravity", systemImage: "terminal")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
 
                     if !isPopout, let onPopout {
                         Button(action: onPopout) {

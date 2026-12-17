@@ -141,10 +141,17 @@ public enum ConversationRepository {
                 }
             }
 
+            let parentId = summary?.parentConversationId
+            let nestingDepth = summary?.nestingDepth ?? 0
+            let agentName = summary?.agentName ?? ""
+            let isSubagent = nestingDepth > 0 || !(parentId?.isEmpty ?? true)
+
             var preview = summary?.preview ?? ""
             if preview.isEmpty, resolvedTitle.isEmpty, hasTranscript {
                 let entries = TranscriptParser.loadTranscript(brainDir: dirURL)
-                if let firstUser = entries.first(where: { $0.kind == .user }) {
+                if isSubagent {
+                    preview = TranscriptParser.extractSubagentTitleSummary(from: entries, agentName: agentName)
+                } else if let firstUser = entries.first(where: { $0.kind == .user }) {
                     preview = firstUser.text
                 } else if let firstSys = entries.first {
                     preview = firstSys.text
@@ -161,8 +168,9 @@ public enum ConversationRepository {
                 workspaceName: workspaceName,
                 diskSizeBytes: diskSize,
                 status: summary?.status ?? "",
-                parentConversationId: summary?.parentConversationId,
-                nestingDepth: summary?.nestingDepth ?? 0,
+                parentConversationId: parentId,
+                nestingDepth: nestingDepth,
+                agentName: agentName,
                 hasTranscript: hasTranscript
             ))
         }

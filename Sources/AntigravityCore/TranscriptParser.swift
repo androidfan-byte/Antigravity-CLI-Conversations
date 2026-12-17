@@ -3,6 +3,10 @@ import Foundation
 public enum TranscriptParser {
     private static let isoStyleFractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
     private static let isoStyleBasic = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+    private static let assignRegex = try? NSRegularExpression(
+        pattern: #"^You have just started\.\s*(?:Your assignment(?:\s*\([^)]*\))?:?)?\s*"#,
+        options: [.caseInsensitive]
+    )
 
     public static func parseDate(_ raw: String?) -> Date? {
         guard let raw, !raw.isEmpty else { return nil }
@@ -210,11 +214,88 @@ public enum TranscriptParser {
     }
 
     private static func cleanSystemMessage(_ raw: String) -> String {
+        let extracted: String
         if let lastOpen = raw.range(of: "<SYSTEM_MESSAGE>", options: .backwards)?.upperBound,
            let close = raw.range(of: "</SYSTEM_MESSAGE>", range: lastOpen..<raw.endIndex)?.lowerBound {
-            return String(raw[lastOpen..<close]).trimmingCharacters(in: .whitespacesAndNewlines)
+            extracted = String(raw[lastOpen..<close]).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            extracted = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripMessageEnvelope(extracted)
+    }
+
+    /// Strips `[Message] timestamp=... sender=... priority=... content=` wrapper from swarm/system messages.
+    public static func stripMessageEnvelope(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("[Message] "),
+              let contentRange = trimmed.range(of: " content=") else {
+            return trimmed
+        }
+        let header = trimmed[..<contentRange.lowerBound]
+        guard header.contains("timestamp=") || header.contains("sender=") || header.contains("priority=") else {
+            return trimmed
+        }
+        return String(trimmed[contentRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Extracts a concise, human-readable title summary for subagent conversations.
+    public static func extractSubagentTitleSummary(from entries: [TranscriptEntry], agentName: String = "") -> String {
+        let cleanAgent = agentName.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        func cleanCandidate(_ raw: String) -> String {
+            var text = stripMessageEnvelope(raw)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return "" }
+
+            // Skip pure board/system notification pings with no real task content.
+            let lower = text.lowercased()
+            if lower.hasPrefix("[swarm] new board message") ||
+               lower.hasPrefix("[notice] all your subagents") ||
+               lower.hasPrefix("[swarm update]") {
+                return ""
+            }
+
+            // Strip "You have just started. Your assignment (...):" boilerplate.
+            if let assignRegex {
+                let nsRange = NSRange(text.startIndex..., in: text)
+                text = assignRegex.stringByReplacingMatches(in: text, range: nsRange, withTemplate: "")
+            }
+
+            // Strip leading @agentName mention so we don't duplicate "@city — @city ...".
+            if !cleanAgent.isEmpty,
+               let mentionRegex = try? NSRegularExpression(
+                   pattern: "^@\(NSRegularExpression.escapedPattern(for: cleanAgent))\\b[:\\s-]*",
+                   options: [.caseInsensitive]
+               ) {
+                let nsRange = NSRange(text.startIndex..., in: text)
+                text = mentionRegex.stringByReplacingMatches(in: text, range: nsRange, withTemplate: "")
+            }
+
+            let singleLine = text
+                .components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return singleLine
+        }
+
+        let orderedKinds: [TranscriptEntryKind] = [.user, .system, .assistant]
+        var bestSummary = ""
+        outer: for kind in orderedKinds {
+            for entry in entries where entry.kind == kind {
+                let candidate = cleanCandidate(entry.text)
+                if !candidate.isEmpty {
+                    bestSummary = candidate
+                    break outer
+                }
+            }
+        }
+
+        let clipped = bestSummary.count > 72 ? String(bestSummary.prefix(72)) + "…" : bestSummary
+        if !cleanAgent.isEmpty {
+            return clipped.isEmpty ? "@\(cleanAgent)" : "@\(cleanAgent) — \(clipped)"
+        }
+        return clipped
     }
 
     private static func extractTagContent(tag: String, from raw: String) -> String? {
